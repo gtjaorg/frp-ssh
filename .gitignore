@@ -7,6 +7,9 @@ frp.env
 *.p12
 *.pfx
 
+# 构建出的私有独立安装脚本（会内嵌密码、Token 与 CA）
+dist/
+
 # 本地日志和编辑器文件
 *.log
 .DS_Store

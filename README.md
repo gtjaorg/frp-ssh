@@ -15,6 +15,9 @@
 ## 前置条件
 
 1. 一台已配置好 Token 认证、TLS 和 STCP 的 FRPS；
+    推荐使用雨云的服务器
+    https://www.rainyun.com/Mzk5NjI3_
+
 2. FRPS TLS 证书对应的 CA PEM 文件；
 3. 目标机器可使用 root 执行脚本；
 4. 目标系统为 Debian 12 或 Ubuntu 24.04。
@@ -88,9 +91,28 @@ sudo FRP_ROTATE_IDENTITY=1 FRP_CONFIG_FILE=/root/frp.env bash ./frp.sh
 
 轮换后，需要将新生成的 `/etc/frp/frpc-stcp-visitor.toml.example` 同步到访问端。
 
+## 生成独立安装脚本
+
+项目根目录中的 `generate-frp-installer.sh` 会读取被 Git 忽略的 `frp.env` 和 CA 文件，生成不依赖外部配置文件的 `dist/frp-install.sh`。生成文件内嵌 root 密码、FRP Token 与 CA，仅用于受控部署。
+
+```bash
+./generate-frp-installer.sh
+# 输出：dist/frp-install.sh
+```
+
+可将生成结果复制到目标主机后直接执行：
+
+```bash
+sudo bash ./frp-install.sh
+```
+
+`dist/` 已被 Git 忽略，不会被提交到公开仓库。
+
 ## CloudStudio 原生保活
 
 脚本仅在本机探测到 CloudStudio Workspace API 后才启用该项。它会调用本机的 `/healthz/registry` 并由平台 supervisor 管理一个每 30 秒续期的进程；普通 Debian/Ubuntu 主机不会安装这部分保活进程。
+
+已删除 防止收到邮件
 
 ## 自定义 FRP 下载源
 

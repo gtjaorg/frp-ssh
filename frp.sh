@@ -18,16 +18,25 @@ fi
 
 # 可选：从环境文件读取本机私有配置。默认仅在当前目录存在 ./frp.env 时加载。
 # 不要将 frp.env、CA 证书或任何访问令牌提交到 Git。
+# 由 generate-frp-installer.sh 构建的独立脚本会设为 1，以使用其内嵌配置。
+FRP_SKIP_CONFIG_FILE="${FRP_SKIP_CONFIG_FILE:-0}"
+case "${FRP_SKIP_CONFIG_FILE}" in
+    0|1) ;;
+    *) die "FRP_SKIP_CONFIG_FILE 只能为 0 或 1" ;;
+esac
+
 FRP_CONFIG_FILE="${FRP_CONFIG_FILE:-}"
-if [ -z "${FRP_CONFIG_FILE}" ] && [ -f "./frp.env" ]; then
-    FRP_CONFIG_FILE="./frp.env"
-fi
-if [ -n "${FRP_CONFIG_FILE}" ]; then
-    [ -f "${FRP_CONFIG_FILE}" ] || die "找不到配置文件：${FRP_CONFIG_FILE}"
-    set -a
-    # shellcheck disable=SC1090
-    . "${FRP_CONFIG_FILE}"
-    set +a
+if [ "${FRP_SKIP_CONFIG_FILE}" != "1" ]; then
+    if [ -z "${FRP_CONFIG_FILE}" ] && [ -f "./frp.env" ]; then
+        FRP_CONFIG_FILE="./frp.env"
+    fi
+    if [ -n "${FRP_CONFIG_FILE}" ]; then
+        [ -f "${FRP_CONFIG_FILE}" ] || die "找不到配置文件：${FRP_CONFIG_FILE}"
+        set -a
+        # shellcheck disable=SC1090
+        . "${FRP_CONFIG_FILE}"
+        set +a
+    fi
 fi
 
 # 所有实例相关的机密均从环境变量或 frp.env 读取，源码中不包含真实凭据。
@@ -128,7 +137,6 @@ apt-get install -y \
     --no-install-recommends \
     openssh-server \
     ca-certificates \
-    curl \
     wget \
     tar \
     procps \
@@ -192,125 +200,6 @@ echo "PasswordAuthentication：${PASSWORD_AUTH}"
 [ "${PERMIT_ROOT}" = "yes" ] || die "PermitRootLogin 未生效"
 [ "${PASSWORD_AUTH}" = "yes" ] || die "PasswordAuthentication 未生效"
 pgrep -x sshd >/dev/null 2>&1 || die "SSH 服务未成功启动"
-
-# CloudStudio / Coding 沙箱的原生防休眠配置。
-# 该环境自带的 Workspace API 在 127.0.0.1:65213 提供
-# POST /healthz/registry。注册后，平台进程会自行向预览域名
-# 发出心跳；普通 Debian / Ubuntu 主机未检测到该 API 时会跳过。
-configure_native_keepalive() {
-    local healthz_url="http://127.0.0.1:65213/healthz"
-    local registry_url="${healthz_url}/registry"
-    local ide_dir=""
-    local run_dir=""
-    local socket=""
-    local conf_dir=""
-    local request_id=""
-    local xml_params=""
-
-    NATIVE_KEEPALIVE_STATUS="未检测到 CloudStudio Workspace API，已跳过"
-
-    if ! curl -fsS --max-time 3 "${healthz_url}" >/dev/null 2>&1; then
-        return 0
-    fi
-
-    log "配置 CloudStudio 原生防休眠"
-
-    mkdir -p /etc/frp
-    if [ ! -s /etc/frp/native_keepalive_request_id ]; then
-        openssl rand -hex 12 > /etc/frp/native_keepalive_request_id
-    fi
-    request_id="$(tr -cd '[:alnum:]' < /etc/frp/native_keepalive_request_id)"
-    [ -n "${request_id}" ] || die "无法生成原生防休眠 requestId"
-    chmod 0600 /etc/frp/native_keepalive_request_id
-
-    # 立即注册一次较长有效期；即使 supervisor 配置暂时不可用，
-    # 当前 API 进程也会立即开始其内置的平台心跳。
-    curl -fsS --max-time 10 \
-        -X POST "${registry_url}" \
-        -H 'Content-Type: application/json' \
-        -d "{\"requestId\":\"${request_id}\",\"expire\":31536000}" \
-        >/dev/null || true
-
-    # SSH 会话通常会在退出后清理其子进程，因此只在检测到平台
-    # supervisor 的情况下注册守护程序，由 PID 1 负责自动重启。
-    if [ -n "${IDE_EDITOR_SERVER_DIR:-}" ]; then
-        ide_dir="${IDE_EDITOR_SERVER_DIR}"
-    elif [ -r /proc/1/environ ]; then
-        ide_dir="$(tr '\0' '\n' < /proc/1/environ | sed -n 's/^IDE_EDITOR_SERVER_DIR=//p' | sed -n '1p')"
-    fi
-
-    [ -n "${ide_dir}" ] || {
-        NATIVE_KEEPALIVE_STATUS="已注册一次原生心跳（未找到平台 supervisor）"
-        return 0
-    }
-
-    run_dir="${ide_dir}_run"
-    socket="${run_dir}/cs-supervisor.sock"
-    conf_dir="${run_dir}/supervisord-conf"
-    if [ ! -S "${socket}" ] || [ ! -d "${conf_dir}" ]; then
-        NATIVE_KEEPALIVE_STATUS="已注册一次原生心跳（未找到平台 supervisor socket）"
-        return 0
-    fi
-
-    cat > /usr/local/bin/native-keepalive.sh <<EOF
-#!/bin/sh
-URL='${registry_url}'
-PAYLOAD='{"requestId":"${request_id}","expire":180}'
-
-while :; do
-    if curl -fsS --max-time 10 -X POST "\$URL" \\
-        -H 'Content-Type: application/json' -d "\$PAYLOAD" >/dev/null; then
-        date -Iseconds > /run/native-keepalive.last
-    else
-        echo "\$(date -Iseconds) native keepalive registration failed" >&2
-    fi
-    sleep 30
-done
-EOF
-    chmod 0700 /usr/local/bin/native-keepalive.sh
-
-    cat > "${conf_dir}/native-keepalive.conf" <<'EOF'
-[program:native-keepalive]
-command=/bin/sh /usr/local/bin/native-keepalive.sh
-autostart=true
-autorestart=true
-startsecs=1
-startretries=3
-stopsignal=SIGTERM
-stopwaitsecs=5
-stdout_logfile=/dev/stdout
-stdout_logfile_maxbytes=0
-redirect_stderr=true
-EOF
-
-    supervisor_rpc() {
-        local method="$1"
-        local params="${2:-}"
-        curl -fsS --max-time 10 \
-            --unix-socket "${socket}" \
-            -H 'Content-Type: text/xml' \
-            --data "<?xml version=\"1.0\"?><methodCall><methodName>${method}</methodName><params>${params}</params></methodCall>" \
-            http://localhost/RPC2
-    }
-
-    supervisor_rpc supervisor.reloadConfig >/dev/null || true
-    xml_params='<param><value><string>native-keepalive</string></value></param>'
-    supervisor_rpc supervisor.addProcessGroup "${xml_params}" >/dev/null || true
-
-    # 已存在的程序组无需重复添加；若它处于停止状态则显式启动。
-    if ! pgrep -f 'native-keepalive\.sh' >/dev/null 2>&1; then
-        supervisor_rpc supervisor.startProcess "${xml_params}<param><value><boolean>1</boolean></value></param>" >/dev/null || true
-    fi
-
-    sleep 1
-    if pgrep -f 'native-keepalive\.sh' >/dev/null 2>&1; then
-        NATIVE_KEEPALIVE_STATUS="已启用（容器内 supervisor 管理，每 30 秒续期）"
-    else
-        NATIVE_KEEPALIVE_STATUS="已注册一次原生心跳，但 supervisor 守护启动失败"
-    fi
-}
-
-configure_native_keepalive
 
 log "识别 frpc 架构"
 ARCH="$(uname -m)"
@@ -594,4 +483,3 @@ echo "STCP 访问密钥：已保存到 /etc/frp/xtcp_secret（权限 0600）"
 echo "访问端配置样例：/etc/frp/frpc-stcp-visitor.toml.example（权限 0600）"
 echo "访问端启动 visitor 后连接：ssh -p 6000 root@127.0.0.1"
 echo "强制轮换 STCP 身份：FRP_ROTATE_IDENTITY=1 bash frp.sh"
-echo "原生防休眠：${NATIVE_KEEPALIVE_STATUS}"
