@@ -1,0 +1,14 @@
+# 真实部署配置和证书
+frp.env
+*.crt
+*.cer
+*.pem
+*.key
+*.p12
+*.pfx
+
+# 本地日志和编辑器文件
+*.log
+.DS_Store
+.vscode/
+.idea/
