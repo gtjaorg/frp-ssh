@@ -1,6 +1,8 @@
-# FRP STCP SSH Bootstrap
+# frp-ssh
 
-用于 **Debian GNU/Linux 12** 与 **Ubuntu 24.04 LTS** 的初始化脚本：
+面向 Debian 12 与 Ubuntu 24.04 的 FRP STCP SSH 一键部署脚本：安装 OpenSSH 与 frpc，配置基于 TLS/Token 的 STCP SSH 隧道，并在 CloudStudio 环境自动启用原生保活。
+
+支持功能：
 
 - 安装并启动 OpenSSH Server；
 - 设置 root SSH 密码，并启用 root 密码登录；
